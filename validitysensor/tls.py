@@ -109,6 +109,10 @@ class Tls:
 
     # Info about the host computer
     def set_hwkey(self, product_name: str, serial_number: str):
+        if not product_name and not serial_number:
+            self.psk_encryption_key = password_hardcoded
+            self.psk_validation_key = prf(self.psk_encryption_key, b"GWK_SIGN" + gwk_sign_hardcoded, 0x20)
+            return
         hw_key = bytes(product_name, 'ascii') + b'\0' + \
                  bytes(serial_number, 'ascii') + b'\0'
 

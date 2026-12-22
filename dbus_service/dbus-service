@@ -29,6 +29,16 @@ from validitysensor.sid import sid_from_string
 from validitysensor.tls import tls
 from validitysensor.usb import usb
 from validitysensor.fingerprint_constants import finger_ids
+from validitysensor.windsor_00a6 import (
+    is_00a6,
+    enroll as enroll_00a6,
+    verify as verify_00a6,
+    cancel as cancel_00a6,
+    list_fingers as list_fingers_00a6,
+    delete as delete_00a6,
+    calibrate as calibrate_00a6,
+    Cancelled as Cancelled_00a6,
+)
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 
@@ -82,6 +92,11 @@ class Device(dbus.service.Object):
         try:
             logging.debug('In ListEnrolledFingers %s' % user)
 
+            if is_00a6():
+                rc = [subtype_to_string(st) for st in list_fingers_00a6(user)]
+                logging.debug(repr(rc))
+                return rc
+
             usr = self.user2record(user)
 
             if usr is None:
@@ -96,6 +111,10 @@ class Device(dbus.service.Object):
     @dbus.service.method(dbus_interface=INTERFACE_NAME, in_signature='s', out_signature='')
     def DeleteEnrolledFingers(self, user):
         logging.debug('In DeleteEnrolledFingers %s' % user)
+        if is_00a6():
+            delete_00a6(user)
+            return
+
         usr = self.user2record(user)
 
         if usr is None:
@@ -104,8 +123,58 @@ class Device(dbus.service.Object):
         db.del_record(usr.dbid)
 
     @dbus.service.method(dbus_interface=INTERFACE_NAME, in_signature='ss', out_signature='')
+    def DeleteEnrolledFinger(self, user, finger_name):
+        logging.debug('In DeleteEnrolledFinger %s for %s' % (finger_name, user))
+        index = finger_ids.get(finger_name, None)
+        if index is None:
+            logging.exception('Unknown finger name passed to delete: ' + finger_name)
+            return
+
+        if is_00a6():
+            delete_00a6(user, subtype=index)
+            return
+
+        usr = self.user2record(user)
+        if usr is None:
+            return
+
+        db.del_record(usr.dbid)
+
+    @dbus.service.method(dbus_interface=INTERFACE_NAME, in_signature='ss', out_signature='')
     def VerifyStart(self, user, finger):
         logging.debug('In VerifyStart for %s, %s' % (user, finger))
+
+        if is_00a6():
+            subtypes = list_fingers_00a6(user)
+            if not subtypes:
+                raise NoEnrolledPrints()
+
+            self.VerifyFingerSelected('any')
+
+            def update_cb(e):
+                self.VerifyStatus('verify-retry-scan', False)
+
+            def run():
+                try:
+                    matched = verify_00a6(user, update_cb=update_cb)
+                    if matched:
+                        self.VerifyStatus('verify-match', True)
+                    else:
+                        self.VerifyStatus('verify-no-match', True)
+                except Cancelled_00a6:
+                    logging.debug('00a6 verify cancelled')
+                except usb_core.USBError as e:
+                    logging.exception(e)
+                    self.VerifyStatus('verify-no-match', True)
+                    loop.quit()
+                except Exception as e:
+                    logging.exception(e)
+                    self.VerifyStatus('verify-no-match', True)
+
+            thread = Thread(target=run)
+            thread.daemon = True
+            thread.start()
+            return
 
         usr = self.user2record(user)
 
@@ -139,14 +208,50 @@ class Device(dbus.service.Object):
 
     @dbus.service.method(dbus_interface=INTERFACE_NAME, in_signature='', out_signature='')
     def Cancel(self):
+        if is_00a6():
+            cancel_00a6()
         sensor.cancel()
 
     @dbus.service.method(dbus_interface=INTERFACE_NAME, in_signature='ss', out_signature='')
     def EnrollStart(self, user, finger_name):
-        logging.debug('In EnrollStart %s for %s' % (finger_name, user))
+        logging.info('In EnrollStart %s for %s (is_00a6=%s)' % (finger_name, user, is_00a6()))
+
+        index = finger_ids.get(finger_name, None)
+        if index is None:
+            logging.exception('Unknown finger name passed to enroll? ' + finger_name)
+            self.EnrollStatus('enroll-failed', True)
+            return
+
+        if is_00a6():
+            logging.info('00a6 EnrollStart branch active for %s, index %d', user, index)
+            def update_cb(rsp, e):
+                if e is not None:
+                    self.EnrollStatus('enroll-retry-scan', False)
+                else:
+                    self.EnrollStatus('enroll-stage-passed', False)
+
+            def run():
+                try:
+                    logging.info('00a6 enroll background thread started')
+                    enroll_00a6(user, index, update_cb)
+                    logging.info('00a6 enroll completed successfully')
+                    self.EnrollStatus('enroll-completed', True)
+                except Cancelled_00a6:
+                    logging.info('00a6 enroll cancelled')
+                except usb_core.USBError as e:
+                    logging.exception('00a6 enroll USBError: %s', e)
+                    self.EnrollStatus('enroll-failed', True)
+                    loop.quit()
+                except Exception as e:
+                    logging.exception('00a6 enroll thread exception: %s', e)
+                    self.EnrollStatus('enroll-failed', True)
+
+            thread = Thread(target=run)
+            thread.daemon = True
+            thread.start()
+            return
 
         usr = self.user2identity(user)
-        index = finger_ids.get(finger_name, None)
 
         def update_cb(rsp, e):
             if e is not None:
@@ -166,14 +271,9 @@ class Device(dbus.service.Object):
                 logging.exception(e)
                 self.EnrollStatus('enroll-failed', True)
 
-        if index is None:
-            logging.exception('Unknown finger name passed to enroll? ' + finger_name + ' (' +
-                              winbio_name + ')')
-            self.EnrollStatus('enroll-failed', True)
-        else:
-            thread = Thread(target=run)
-            thread.daemon = True
-            thread.start()
+        thread = Thread(target=run)
+        thread.daemon = True
+        thread.start()
 
     @dbus.service.signal(dbus_interface=INTERFACE_NAME, signature='sb')
     def VerifyStatus(self, result, done):
@@ -269,6 +369,12 @@ def main():
     except RebootException:
         logging.debug('Initialization ended up in rebooting the sensor. Normal exit.')
         sys.exit(0)
+
+    if is_00a6():
+        try:
+            calibrate_00a6(force=False)
+        except Exception as e:
+            logging.warning('00a6 startup calibration failed: %s', e)
 
     bus = dbus.SystemBus()
 

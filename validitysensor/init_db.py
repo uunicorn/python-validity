@@ -31,6 +31,10 @@ def init_machine_guid(machine_guid='e7260876-58db-4d27-8c40-8d13110d6a71'):
 
 
 def init_db():
+    from .usb import usb
+    if usb.usb_dev() is not None and usb.usb_dev().idVendor == 0x138a and usb.usb_dev().idProduct == 0x00a6:
+        logging.info('Skipping on-chip DB init for flashless device 138a:00a6')
+        return
     stg = db.get_user_storage(name='StgWindsor')
     if stg is None:
         logging.info('Creating a new user storage object')

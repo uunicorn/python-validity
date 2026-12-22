@@ -22,6 +22,9 @@ def default_fwext_name():
 
 
 def upload_fwext(fw_path: typing.Optional[str] = None):
+    if usb.usb_dev().idVendor == 0x138a and usb.usb_dev().idProduct == 0x00a6:
+        logging.info('Skipping fwext flash upload for flashless device 138a:00a6')
+        return
     fwi = get_fw_info(2)
     if fwi is not None:
         logging.info('Detected firmware version %d.%d (%s))' %

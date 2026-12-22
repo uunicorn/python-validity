@@ -1,5 +1,7 @@
 import atexit
+import builtins
 import logging
+import os
 
 from validitysensor.init_data_dir import init_data_dir
 from validitysensor.flash import read_tls_flash
@@ -28,9 +30,21 @@ def close():
 
 def open_common():
     init_data_dir()
-    init_flash()
+    is_a6 = usb.usb_dev() is not None and usb.usb_dev().idVendor == 0x138a and usb.usb_dev().idProduct == 0x00a6
+    if is_a6:
+        tls.set_hwkey('', '')
+        tls_flash_path = '/usr/share/python-validity/tls_flash.bin'
+        if os.path.exists(tls_flash_path):
+            with builtins.open(tls_flash_path, 'rb') as f:
+                tls.parse_tls_flash(f.read())
+    else:
+        init_flash()
+
     usb.send_init()
-    tls.parse_tls_flash(read_tls_flash())
+
+    if not is_a6:
+        tls.parse_tls_flash(read_tls_flash())
+
     tls.open()
     upload_fwext()
     sensor.open()
