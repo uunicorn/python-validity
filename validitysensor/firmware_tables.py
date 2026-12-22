@@ -31,3 +31,6 @@ FIRMWARE_NAMES = {
     SupportedDevices.DEV_9a: '6_07f_lenovo_mis_qm.xpfwext',
     SupportedDevices.DEV_9d: '6_07f_lenovo_mis_qm.xpfwext'
 }
+
+FIRMWARE_URIS[SupportedDevices.DEV_a6] = FIRMWARE_URIS[SupportedDevices.DEV_9d]
+FIRMWARE_NAMES[SupportedDevices.DEV_a6] = FIRMWARE_NAMES[SupportedDevices.DEV_9d]

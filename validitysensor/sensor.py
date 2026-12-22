@@ -24,6 +24,7 @@ from .util import assert_status, unhex
 calib_data_path = PYTHON_VALIDITY_DATA_DIR + 'calib-data.bin'
 
 line_update_type1_devices = [
+    0x0191,
     0xB5, 0x885, 0xB3, 0x143B, 0x1055, 0xE1, 0x8B1, 0xEA, 0xE4, 0xED, 0x1825, 0x1FF5, 0x199
 ]
 
@@ -228,7 +229,7 @@ class Sensor:
         logging.info('Opening sensor: %s' % self.device_info.name)
         self.type_info = SensorTypeInfo.get_by_type(self.device_info.type)
 
-        if self.device_info.type == 0x199:
+        if self.device_info.type in (0x199, 0x0191):
             self.key_calibration_line = 0x38  # (lines_per_calibration_data/2), but hardcoded for sensor type 0x199
             self.calibration_frames = 3  # TODO: workout where it's really comming from
             self.calibration_iterations = 3  # hardcoded for type
@@ -265,6 +266,13 @@ class Sensor:
     def save(self):
         with open(calib_data_path, 'wb') as f:
             f.write(self.calib_data)
+        try:
+            persistent_path = '/var/lib/python-validity/calib-data.bin'
+            if os.path.isdir('/var/lib/python-validity'):
+                with open(persistent_path, 'wb') as f:
+                    f.write(self.calib_data)
+        except Exception as e:
+            logging.warning('Could not save persistent calib-data.bin: %s' % e)
 
     # This is the exact logic from the DLL.
     # If it looks broken that was probably intended.
@@ -380,7 +388,7 @@ class Sensor:
         frame = [f[:8] + bytes(map(scale, f[8:])) for f in frame]
         frame = b''.join(frame)
 
-        if len(self.calib_data) > 0:
+        if len(self.calib_data) > 0 and self.device_info.type != 0x0191:
             # Not the first calibration run. Combine results
             # split previous calibration info into lines
             lll = chunks(self.calib_data, self.bytes_per_line)
@@ -416,14 +424,14 @@ class Sensor:
             if c[0] == 0x34:
                 # TODO: figure out when to use address increment
                 tst = self.patch_timeslot_table(c[1], True, self.type_info.repeat_multiplier)
-                if mode != CaptureMode.CALIBRATE:
+                if mode != CaptureMode.CALIBRATE and self.device_info.type != 0x0191:
                     tst = self.patch_timeslot_again(tst)
                 c[1] = self.get_key_line() + tst[self.type_info.line_width:]
 
         # ---------------- Reply Configuration ---------------
         chunks += [[0x17, b'']]
 
-        if mode == CaptureMode.IDENTIFY:
+        if mode == CaptureMode.IDENTIFY and self.device_info.type != 0x0191:
             # This type of fragment is not present in the debugging dump routine.
             # It seems to be only used for identification and it looks almost identical to Finger Detect (0x26)
             # Seems to be the same all the time for a given sensor and mostly hardcoded
@@ -481,13 +489,13 @@ class Sensor:
             bytes_per_calibration_line = len(
                 self.calib_data) // self.type_info.lines_per_calibration_data
 
-            for i in range(0, 112, 4):
+            for i in range(0, self.type_info.lines_per_calibration_data, 4):
                 l = Line()
                 lines += [l]
                 l.mask = 0xffffffff
                 l.flags = i | (0x85 << 24)
                 l.data = b''
-                for j in range(0, 112):
+                for j in range(0, self.type_info.lines_per_calibration_data):
                     p = 8 + j * bytes_per_calibration_line + i
                     l.data += self.calib_data[p:p + 4]
 
@@ -602,6 +610,8 @@ class Sensor:
         return chunks
 
     def build_cmd_02(self, mode: CaptureMode):
+        if getattr(self, "_orig_prog", None) is not None:
+            self.hardcoded_prog = self._orig_prog
         chunks = list(prg.split_chunks(self.hardcoded_prog))
 
         if self.rom_info.product != 0x30:
@@ -633,6 +643,8 @@ class Sensor:
         write_flash_all(6, 0, clean_slate)
 
     def check_clean_slate(self):
+        if getattr(self, "device_info", None) and self.device_info.type == 0x0191:
+            return True
         start = read_flash(6, 0, 0x44)
         magic, l = unpack('<HH', start[:4])
         start = start[4:]
@@ -654,10 +666,17 @@ class Sensor:
         return True
 
     def calibrate(self):
+        persistent_path = '/var/lib/python-validity/calib-data.bin'
+        loaded_path = None
         if os.path.isfile(calib_data_path):
-            with open(calib_data_path, 'rb') as f:
+            loaded_path = calib_data_path
+        elif os.path.isfile(persistent_path):
+            loaded_path = persistent_path
+
+        if loaded_path:
+            with open(loaded_path, 'rb') as f:
                 self.calib_data = f.read()
-                logging.info('Calibration data loaded from a file.')
+                logging.info('Calibration data loaded from %s.' % loaded_path)
 
             if self.check_clean_slate():
                 return
@@ -666,6 +685,15 @@ class Sensor:
         else:
             self.calib_data = b''
             logging.info('No calibration data was loaded. Calibrating...')
+
+        if getattr(self, "device_info", None) and self.device_info.type == 0x0191:
+            if len(self.calib_data) > 0:
+                return
+            rsp = tls.cmd(self.build_cmd_02(CaptureMode.CALIBRATE))
+            assert_status(rsp)
+            self.process_calibration_results(self.average(usb.read_82()))
+            self.save()
+            return
 
         for i in range(0, self.calibration_iterations):
             logging.debug('Calibration iteration %d...' % i)
